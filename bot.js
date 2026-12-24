@@ -1,6 +1,6 @@
 const BOT_TOKEN = "8961124271:AAGwXdvNo6Hl3OtuxIoj3MSrxk5-X9EVvW4";
 const API_BASE = process.env.API_BASE || "https://bmbrbynaitik.pages.dev/api/test-num";
-const LOG_CHAT_ID = -1003235841195;
+const LOG_CHAT_ID = -1005680196134;
 
 const START_TEXT = `💀 ULTRA HIGH SPEED BOMBER 💀
 🚀 
