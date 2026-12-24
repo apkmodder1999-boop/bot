@@ -38,21 +38,207 @@ async function tg(method, payload) {
 
 async function notifyGroup(text) {
   try {
-    await tg("sendMessage", { chat_id: LOG_CHAT_ID, text });
+    await tg("sendMessage", { chat_id: LOG_CHAT_ID, text: text.slice(0, 4000) });
   } catch (err) {
     console.error("Group notify error:", err?.message || err);
   }
 }
 
-async function runBomb(num) {
+function compactResponse(raw) {
+  const clean = String(raw || "").replace(/\s+/g, " ").trim();
+  return clean ? clean.slice(0, 180) : "(empty response)";
+}
+
+function formatLiveMessage(state) {
+  const {
+    num,
+    phase,
+    total,
+    doneCount,
+    firstRespLine,
+    successList,
+    failedList,
+    summary,
+  } = state;
+
+  const lines = [`Started bombing on ${num}`];
+
+  if (firstRespLine) {
+    lines.push(firstRespLine);
+  }
+
+  if (total > 0) {
+    lines.push(`Progress: ${doneCount}/${total} (${phase})`);
+  }
+
+  const okShown = successList.slice(-12);
+  const failShown = failedList.slice(-10);
+
+  lines.push("");
+  lines.push(`✅ Success (${successList.length}):`);
+  if (okShown.length === 0) {
+    lines.push("• none yet");
+  } else {
+    for (const item of okShown) lines.push(`• ${item}`);
+    if (successList.length > okShown.length) {
+      lines.push(`... +${successList.length - okShown.length} more`);
+    }
+  }
+
+  lines.push("");
+  lines.push(`❌ Failed (${failedList.length}):`);
+  if (failShown.length === 0) {
+    lines.push("• none yet");
+  } else {
+    for (const item of failShown) lines.push(`• ${item}`);
+    if (failedList.length > failShown.length) {
+      lines.push(`... +${failedList.length - failShown.length} more`);
+    }
+  }
+
+  if (summary) {
+    lines.push("");
+    lines.push(
+      `Done in ${(summary.totalDurationMs / 1000).toFixed(1)}s | OK: ${summary.fulfilled} | Fail: ${summary.rejected}`
+    );
+  }
+
+  return lines.join("\n").slice(0, 4000);
+}
+
+async function runBombStream(num, chatId, messageId) {
   const url = new URL(API_BASE);
   url.searchParams.set("num", num);
   url.searchParams.set("delay", "1");
   url.searchParams.set("rounds", "1");
 
-  const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-  const body = await res.text();
-  return { status: res.status, body: body.slice(0, 1500) };
+  const res = await fetch(url, {
+    headers: { Accept: "text/event-stream" },
+    signal: AbortSignal.timeout(180000),
+  });
+
+  if (!res.ok || !res.body) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+
+  const state = {
+    num,
+    phase: "running",
+    total: 0,
+    doneCount: 0,
+    firstRespLine: "",
+    successList: [],
+    failedList: [],
+    summary: null,
+  };
+
+  let lastEditAt = 0;
+  let lastRenderedText = `Started bombing on ${num}`;
+  let firstEditDone = false;
+
+  const flushEdit = async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastEditAt < 1300) return;
+    const text = formatLiveMessage(state);
+    if (text === lastRenderedText) return;
+    lastEditAt = now;
+    lastRenderedText = text;
+    try {
+      await tg("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text,
+      });
+    } catch (err) {
+      const msg = err?.description || err?.message || "";
+      if (!msg.includes("message is not modified")) {
+        console.error("Edit error:", msg);
+      }
+    }
+  };
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const handleEvent = async (ev) => {
+    if (!ev || typeof ev !== "object") return;
+
+    if (ev.event === "start") {
+      state.total = (ev.total || 0) * (ev.rounds || 1);
+      await flushEdit(true);
+      return;
+    }
+
+    if (ev.event === "result") {
+      state.doneCount++;
+      const apiName = ev.api || "API";
+      const apiType = ev.type ? ` ${ev.type}` : "";
+
+      if (!firstEditDone) {
+        firstEditDone = true;
+        state.firstRespLine = `${apiName}${apiType} response- ${compactResponse(ev.response)}`;
+        await flushEdit(true);
+      }
+
+      if (ev.status === "success") {
+        state.successList.push(`${apiName} (${ev.httpStatus ?? 200})`);
+      } else {
+        const reason = ev.error || `HTTP ${ev.httpStatus ?? "?"}`;
+        state.failedList.push(`${apiName} (${reason})`);
+      }
+
+      await flushEdit(false);
+      return;
+    }
+
+    if (ev.event === "done") {
+      state.phase = "completed";
+      state.summary = ev.summary || null;
+      await flushEdit(true);
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() || "";
+
+    for (const block of parts) {
+      const dataLines = block
+        .split("\n")
+        .filter((l) => l.startsWith("data:"))
+        .map((l) => l.slice(5).trim());
+
+      if (dataLines.length === 0) continue;
+      const rawJson = dataLines.join("\n");
+      try {
+        await handleEvent(JSON.parse(rawJson));
+      } catch {
+        // Ignore non-JSON keepalive lines
+      }
+    }
+  }
+
+  if (buffer.trim()) {
+    const rawJson = buffer
+      .split("\n")
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trim())
+      .join("\n");
+    if (rawJson) {
+      try {
+        await handleEvent(JSON.parse(rawJson));
+      } catch {}
+    }
+  }
+
+  state.phase = "completed";
+  await flushEdit(true);
+  return state;
 }
 
 async function handleMessage(msg) {
@@ -85,27 +271,32 @@ async function handleMessage(msg) {
     }
     cooldown.set(userId, now + 5000);
 
-    await tg("sendMessage", { chat_id: chatId, text: `Starting on ${rawNum}...` });
+    const initial = await tg("sendMessage", {
+      chat_id: chatId,
+      text: `Started bombing on ${rawNum}`,
+    });
+    const messageId = initial?.result?.message_id;
 
     await notifyGroup(
       `📣 Bomb Triggered\nUser: ${firstName} (${username}, ID: ${userId})\nTarget: ${rawNum}\nChat ID: ${chatId}`
     );
 
     try {
-      const out = await runBomb(rawNum);
-      await tg("sendMessage", {
-        chat_id: chatId,
-        text: `Status: ${out.status}\n${out.body || "(empty response)"}`,
-      });
+      const state = await runBombStream(rawNum, chatId, messageId);
       await notifyGroup(
-        `✅ Bomb Done\nTarget: ${rawNum}\nStatus: ${out.status}`
+        `✅ Bomb Done\nTarget: ${rawNum}\nSuccess: ${state.successList.length} | Failed: ${state.failedList.length}`
       );
     } catch (err) {
-      const errMsg = err?.message || "timeout";
-      await tg("sendMessage", {
-        chat_id: chatId,
-        text: `API error: ${errMsg}`,
-      });
+      const errMsg = err?.message || "stream error";
+      if (messageId) {
+        await tg("editMessageText", {
+          chat_id: chatId,
+          message_id: messageId,
+          text: `Started bombing on ${rawNum}\nAPI error: ${errMsg}`,
+        }).catch(() => {});
+      } else {
+        await tg("sendMessage", { chat_id: chatId, text: `API error: ${errMsg}` });
+      }
       await notifyGroup(
         `❌ Bomb Failed\nTarget: ${rawNum}\nError: ${errMsg}`
       );
