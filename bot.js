@@ -18,7 +18,7 @@ const START_TEXT = `💀 ULTRA HIGH SPEED BOMBER 💀
 
 ⚠️ Warning: Extreme phone destruction!
 ★ All Credit to @ItsLrnt 
-
+to stop bombing hit /stop if still continues OTP coming contact @ItsLrnt
 To start bombing 
 /bomb your 10 digit number 
 Example /bomb 999999999`;
