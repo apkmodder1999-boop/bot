@@ -26,6 +26,14 @@ Example /bomb 999999999`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cooldown = new Map();
 
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 async function tg(method, payload) {
   const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
     method: "POST",
@@ -36,9 +44,13 @@ async function tg(method, payload) {
   return res.json();
 }
 
-async function notifyGroup(text) {
+async function notifyGroup(htmlText) {
   try {
-    await tg("sendMessage", { chat_id: LOG_CHAT_ID, text: text.slice(0, 4000) });
+    await tg("sendMessage", {
+      chat_id: LOG_CHAT_ID,
+      text: htmlText.slice(0, 4000),
+      parse_mode: "HTML",
+    });
   } catch (err) {
     console.error("Group notify error:", err?.message || err);
   }
@@ -217,9 +229,7 @@ async function runBombStream(num, chatId, messageId) {
       const rawJson = dataLines.join("\n");
       try {
         await handleEvent(JSON.parse(rawJson));
-      } catch {
-        // Ignore non-JSON keepalive lines
-      }
+      } catch {}
     }
   }
 
@@ -245,7 +255,7 @@ async function handleMessage(msg) {
   const chatId = msg.chat?.id;
   const userId = String(msg.from?.id || "");
   const username = msg.from?.username ? `@${msg.from.username}` : "no_username";
-  const firstName = msg.from?.first_name || "Unknown";
+  const firstName = msg.from?.first_name || ".";
   const text = (msg.text || "").trim();
   if (!chatId || !text) return;
 
@@ -277,14 +287,15 @@ async function handleMessage(msg) {
     });
     const messageId = initial?.result?.message_id;
 
+    const userLink = `<a href="tg://openmessage?user_id=${escapeHtml(userId)}">LINK</a>`;
     await notifyGroup(
-      `📣 Bomb Triggered\nUser: ${firstName} (${username}, ID: ${userId})\nTarget: ${rawNum}\nChat ID: ${chatId}`
+      `📣 Bomb Triggered\nUser: ${escapeHtml(firstName)} (${escapeHtml(username)}, ID: ${userLink})\nTarget: ${escapeHtml(rawNum)}\nChat ID: ${escapeHtml(chatId)}`
     );
 
     try {
       const state = await runBombStream(rawNum, chatId, messageId);
       await notifyGroup(
-        `✅ Bomb Done\nTarget: ${rawNum}\nSuccess: ${state.successList.length} | Failed: ${state.failedList.length}`
+        `✅ Bomb Done\nTarget: ${escapeHtml(rawNum)}\nSuccess: ${state.successList.length} | Failed: ${state.failedList.length}`
       );
     } catch (err) {
       const errMsg = err?.message || "stream error";
@@ -298,7 +309,7 @@ async function handleMessage(msg) {
         await tg("sendMessage", { chat_id: chatId, text: `API error: ${errMsg}` });
       }
       await notifyGroup(
-        `❌ Bomb Failed\nTarget: ${rawNum}\nError: ${errMsg}`
+        `❌ Bomb Failed\nTarget: ${escapeHtml(rawNum)}\nError: ${escapeHtml(errMsg)}`
       );
     }
   }
