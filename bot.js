@@ -1,8 +1,8 @@
-const BOT_TOKEN = "8961124271:AAGwXdvNo6Hl3OtuxIoj3MSrxk5-X9EVvW4";
+const BOT_TOKEN = process.env.BOT_TOKEN || "8961124271:AAGwXdvNo6Hl3OtuxIoj3MSrxk5-X9EVvW4";
 const API_BASE = process.env.API_BASE || "https://bmbrbynaitik.pages.dev/api/test-num";
 const LOG_CHAT_ID = -1005680196134;
 const DROP_OLD_UPDATES_ON_START = true;
-const MAX_MSG_AGE_SEC = 60; // 60s se purane messages ignore
+const MAX_MSG_AGE_SEC = 15; // 15s se purane messages strict ignore
 
 const START_TEXT = `💀 ULTRA HIGH SPEED BOMBER 💀
 🚀 
@@ -176,6 +176,7 @@ async function runBombStream(num, chatId, messageId, signal) {
       state.doneCount++;
       const apiName = ev.api || "API";
       const apiType = ev.type ? ` ${ev.type}` : "";
+      const status = String(ev.status || "").toLowerCase();
 
       if (!firstEditDone) {
         firstEditDone = true;
@@ -183,7 +184,7 @@ async function runBombStream(num, chatId, messageId, signal) {
         await flushEdit(true);
       }
 
-      if (ev.status === "success") {
+      if (status === "success") {
         state.successList.push(`${apiName} (${ev.httpStatus ?? 200})`);
       } else {
         const reason = ev.error || `HTTP ${ev.httpStatus ?? "?"}`;
@@ -259,7 +260,6 @@ async function handleMessage(msg) {
   const msgDate = Number(msg.date || 0);
   if (!chatId || !text) return;
 
-  // Purane queued/replayed messages ignore karo
   if (msgDate && Math.floor(Date.now() / 1000) - msgDate > MAX_MSG_AGE_SEC) {
     console.log(`Ignored stale message ${msg.message_id} from ${userId}`);
     return;
@@ -328,40 +328,43 @@ async function handleMessage(msg) {
     const timeoutId = setTimeout(() => controller.abort(), 180000);
     activeRuns.set(runKey, { controller, runId });
 
-    try {
-      const state = await runBombStream(rawNum, chatId, messageId, controller.signal);
-      await notifyGroup(
-        `✅ Bomb Done\nTarget: ${escapeHtml(rawNum)}\nSuccess: ${state.successList.length} | Failed: ${state.failedList.length}`
-      );
-    } catch (err) {
-      const stoppedByUser = controller.signal.aborted && err?.message === "Stopped by user";
-      const errMsg = stoppedByUser
-        ? "Stopped by user (/stop)"
-        : err?.name === "AbortError"
-          ? "The operation was aborted due to timeout"
-          : err?.message || "stream error";
-
-      if (messageId) {
-        await tg("editMessageText", {
-          chat_id: chatId,
-          message_id: messageId,
-          text: `Started bombing on ${rawNum}\nStatus: ${errMsg}`,
-        }).catch(() => {});
-      } else {
-        await tg("sendMessage", { chat_id: chatId, text: `API error: ${errMsg}` });
-      }
-
-      if (!stoppedByUser) {
+    // Background mein chalao taaki polling loop /stop ko block na kare
+    runBombStream(rawNum, chatId, messageId, controller.signal)
+      .then(async (state) => {
         await notifyGroup(
-          `❌ Bomb Failed\nTarget: ${escapeHtml(rawNum)}\nError: ${escapeHtml(errMsg)}`
+          `✅ Bomb Done\nTarget: ${escapeHtml(rawNum)}\nSuccess: ${state.successList.length} | Failed: ${state.failedList.length}`
         );
-      }
-    } finally {
-      clearTimeout(timeoutId);
-      if (activeRuns.get(runKey)?.runId === runId) {
-        activeRuns.delete(runKey);
-      }
-    }
+      })
+      .catch(async (err) => {
+        const stoppedByUser = controller.signal.aborted && err?.message === "Stopped by user";
+        const errMsg = stoppedByUser
+          ? "Stopped by user (/stop)"
+          : err?.name === "AbortError"
+            ? "The operation was aborted due to timeout"
+            : err?.message || "stream error";
+
+        if (messageId) {
+          await tg("editMessageText", {
+            chat_id: chatId,
+            message_id: messageId,
+            text: `Started bombing on ${rawNum}\nStatus: ${errMsg}`,
+          }).catch(() => {});
+        } else {
+          await tg("sendMessage", { chat_id: chatId, text: `API error: ${errMsg}` });
+        }
+
+        if (!stoppedByUser) {
+          await notifyGroup(
+            `❌ Bomb Failed\nTarget: ${escapeHtml(rawNum)}\nError: ${escapeHtml(errMsg)}`
+          );
+        }
+      })
+      .finally(() => {
+        clearTimeout(timeoutId);
+        if (activeRuns.get(runKey)?.runId === runId) {
+          activeRuns.delete(runKey);
+        }
+      });
   }
 }
 
