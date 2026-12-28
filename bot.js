@@ -1,4 +1,4 @@
-const BOT_TOKEN = process.env.BOT_TOKEN || "8961124271:AAGwXdvNo6Hl3OtuxIoj3MSrxk5-X9EVvW4";
+const BOT_TOKEN = process.env.BOT_TOKEN || "9265575951:AAHUbOj87btSHgl5QJ5E10ApphJuPl5qWlw";
 const API_BASE = process.env.API_BASE || "https://bmbrbynaitik.pages.dev/api/test-num";
 const LOG_CHAT_ID = -1005680196134;
 const DROP_OLD_UPDATES_ON_START = true;
